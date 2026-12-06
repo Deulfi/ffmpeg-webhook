@@ -1,2 +1,6 @@
 #!/bin/bash
-tail -n 0 -f /tmp/ffmpeg_progress/jobs.log 2>/dev/null
+# Started by websocketd once per open dashboard.
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+set -a
+source "$DIR/.env"
+exec python3 "$DIR/scripts/ws-progress.py"

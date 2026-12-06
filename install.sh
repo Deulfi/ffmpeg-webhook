@@ -8,20 +8,28 @@ if [ "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" != "$INSTALL_DIR" ]; then
     exit 1
 fi
 
-echo "=== System packages ==="
-apt update
-apt install -y ffmpeg webhook python3-pip curl wget unzip
-apt upgrade -y
+# Restarting the webhook service kills running downloads
+if [ "$1" != "--force" ] && pgrep -f scripts/ffmpeg-progress.py > /dev/null; then
+    echo "ERROR: Downloads are still running, and the update would interrupt them."
+    echo "Wait for them to finish, or run: ./install.sh --force"
+    exit 1
+fi
 
-echo "=== ffmpeg-progress-yield ==="
-pip3 install --upgrade ffmpeg-progress-yield --break-system-packages
+echo "=== Packages ==="
+apt update
+apt install -y ffmpeg webhook python3 curl wget unzip procps
 
 echo "=== websocketd ==="
-CURRENT=$(websocketd --version 2>&1 || echo "none")
-LATEST=$(curl -s https://api.github.com/repos/joewalnes/websocketd/releases/latest | grep -oP '"tag_name": "v\K[^"]+')
+CURRENT=$(websocketd --version 2>&1 | grep -oP '\d+\.\d+\.\d+' | head -1 || true)
+LATEST=$(curl -s https://api.github.com/repos/joewalnes/websocketd/releases/latest | grep -oP '"tag_name": "v\K[^"]+' || true)
 
-if [ "$CURRENT" != "$LATEST" ] && [ -n "$LATEST" ]; then
-    echo "Installing websocketd: $CURRENT -> $LATEST"
+if [ -z "$LATEST" ] && [ -z "$CURRENT" ]; then
+    echo "ERROR: Couldn't reach GitHub to download websocketd. Try again later."
+    exit 1
+elif [ -z "$LATEST" ]; then
+    echo "Couldn't check for updates, keeping websocketd $CURRENT"
+elif [ "$CURRENT" != "$LATEST" ]; then
+    echo "Installing websocketd: ${CURRENT:-none} -> $LATEST"
     wget -q "https://github.com/joewalnes/websocketd/releases/download/v${LATEST}/websocketd-${LATEST}-linux_amd64.zip" -O /tmp/ws.zip
     unzip -o /tmp/ws.zip -d /tmp/ws
     mv /tmp/ws/websocketd /usr/local/bin/websocketd
@@ -38,15 +46,8 @@ fi
 source "$INSTALL_DIR/.env"
 
 echo "=== Directories & permissions ==="
-mkdir -p "$DOWNLOAD_DIR"
-mkdir -p "$(dirname "$LOG_FILE")"
-mkdir -p /tmp/ffmpeg_progress
-touch "$LOG_FILE" /tmp/ffmpeg_progress/jobs.log
+mkdir -p "$DOWNLOAD_DIR" /var/lib/ffmpeg-webhook
 chmod +x "$INSTALL_DIR/scripts/"*.sh "$INSTALL_DIR/scripts/"*.py
-
-echo "=== Clearing logs ==="
-> "$LOG_FILE"
-> /tmp/ffmpeg_progress/jobs.log
 
 echo "=== systemd ==="
 cp "$INSTALL_DIR/config/webhook.service"    /etc/systemd/system/
@@ -61,10 +62,9 @@ IP=$(hostname -I | awk '{print $1}')
 echo "Webhook:   http://${IP}:${WEBHOOK_PORT}/hooks/download-stream"
 echo "Dashboard: http://${IP}:${WEBSOCKET_PORT}/"
 echo ""
-echo "webhook:               $(webhook -version 2>&1)"
-echo "ffmpeg:                $(ffmpeg -version 2>&1 | head -1)"
-echo "websocketd:            $(websocketd --version 2>&1)"
-echo "ffmpeg-progress-yield: $(pip3 show ffmpeg-progress-yield 2>/dev/null | grep Version | awk '{print $2}')"
+echo "webhook:    $(webhook -version 2>&1)"
+echo "ffmpeg:     $(ffmpeg -version 2>&1 | head -1)"
+echo "websocketd: $(websocketd --version 2>&1)"
 echo ""
-echo ">>> Check DOWNLOAD_DIR in $INSTALL_DIR/.env"
-echo ">>> (no restart needed, read on each download)"
+echo ">>> Downloads go to $DOWNLOAD_DIR"
+echo ">>> Change DOWNLOAD_DIR in $INSTALL_DIR/.env (no restart needed)"

@@ -10,15 +10,16 @@ Runs on a Debian LXC on Proxmox. Should work on any Debian/Ubuntu.
 
 ## How it works
 
-MPV (lua) ──POST──▶ webhook ──▶ download-stream.sh ──▶ ffmpeg-progress.py
-│
-ffmpeg (-c copy, progress parsed)
-│
-▼
-/tmp/ffmpeg_progress/jobs.log
-│
-websocketd (tail -f) ──WS──▶ Browser
+```
+MPV (lua) ──POST──▶ webhook ──▶ download-stream.sh ──▶ ffmpeg-progress.py ──▶ ffmpeg (-c copy)
+                       ▲                                      │
+                     retry                                    ▼
+                       │                   /var/lib/ffmpeg-webhook/<id>.json
+                       │                                      │
+Browser ◀──WS──▶ websocketd ──▶ ws-progress.sh ──▶ ws-progress.py
+```
 
+Every download has its own status file, rewritten once a second. The dashboard shows whatever is in that folder, so it still knows what happened while it was closed.
 
 ## Install
 
@@ -27,64 +28,86 @@ apt install -y git
 git clone https://github.com/Deulfi/ffmpeg-webhook /opt/ffmpeg-webhook
 cd /opt/ffmpeg-webhook
 ./install.sh
+```
 
-The installer prompts you to edit .env (set DOWNLOAD_DIR).
-MPV client setup
+Then set `DOWNLOAD_DIR` in `.env`.
 
-Copy client/ffmpeg_webhook.lua to your MPV scripts folder:
+## MPV client setup
 
-OS	Path
-Linux	~/.config/mpv/scripts/ffmpeg_webhook.lua
-Windows	%APPDATA%\mpv\scripts\ffmpeg_webhook.lua
+Needs mpv 0.38 or newer. Copy `client/ffmpeg_webhook.lua` to your MPV scripts folder:
 
-Edit WEBHOOK_URL at the top of the file:
+| OS | Path |
+|---|---|
+| Linux | `~/.config/mpv/scripts/ffmpeg_webhook.lua` |
+| Windows | `%APPDATA%\mpv\scripts\ffmpeg_webhook.lua` |
 
-lua
+Edit `WEBHOOK_URL` at the top of the file:
+
+```lua
 local WEBHOOK_URL = "http://<server>:9000/hooks/download-stream"
+```
 
-Keybind — add to input.conf:
+Keybind, add to `input.conf`:
 
+```
 ctrl+d script-message-to ffmpeg_webhook download-ffmpeg
+```
 
-uosc button — add to uosc.conf controls:
+uosc button, add to `controls` in `uosc.conf`:
 
+```
 button:ffmpeg_webhook
+```
 
-Usage
+## Usage
 
-    Play a stream in MPV
-    Ctrl+D (or click the uosc download button)
-    Confirm/edit the filename
-    Watch progress at http://<server>:8080/
+1. Play a stream in MPV
+2. Ctrl+D (or click the uosc download button)
+3. Confirm/edit the filename
+4. Watch progress at `http://<server>:8080/`
 
-Update
+Good to know:
 
-Just pull and rerun the installer:
+- Files are saved as `.mkv` unless the name ends in another media extension like `.mp4`.
+- Existing files are never overwritten, the new one becomes `name_2.mkv`.
+- MPV's user agent, referrer and HTTP headers are passed on to ffmpeg.
+- **Stop** on a live stream finishes the recording normally. On anything else, the incomplete file stays as `name.part-<id>.mkv`. Same for failed downloads.
+- **Retry** starts over from the beginning and doesn't delete the old `.part-` file.
+- **Clear finished** only clears the list, not the files.
 
+## Update
+
+```
 cd /opt/ffmpeg-webhook
 git pull
 ./install.sh
+```
 
-Updates system packages, ffmpeg-progress-yield, websocketd, clears logs, restarts services.
-Config
+Updates ffmpeg, webhook and websocketd, then restarts the services. It refuses to run while downloads are active, unless you use `./install.sh --force`.
 
-.env:
+## Config
 
-Var	Default	Purpose
-WEBHOOK_PORT	9000	webhook listen port
-WEBSOCKET_PORT	8080	dashboard + websocket port
-DOWNLOAD_DIR	—	where files land
-LOG_FILE	/tmp/ffmpeg_progress/debug.log	ffmpeg stderr / exceptions
+`.env`:
 
-Debugging
+| Var | Default | Purpose |
+|---|---|---|
+| `WEBHOOK_PORT` | 9000 | webhook listen port |
+| `WEBSOCKET_PORT` | 8080 | dashboard + websocket port |
+| `DOWNLOAD_DIR` | `/opt/ffmpeg-webhook/downloads` | where files land |
 
-tail -f /tmp/ffmpeg_progress/debug.log   # ffmpeg errors
-tail -f /tmp/ffmpeg_progress/jobs.log    # raw progress stream (name|percent)
+Restart the services after changing a port.
+
+## Debugging
+
+```
+ls /var/lib/ffmpeg-webhook/              # <id>.json = status, <id>.log = ffmpeg output
 journalctl -fu webhook
 journalctl -fu websocketd
+```
 
-File overview
+## File overview
 
+```
 /opt/ffmpeg-webhook/
 ├── .env                          your config (gitignored)
 ├── .env.example
@@ -94,8 +117,10 @@ File overview
 │   └── websocketd.service        systemd unit
 ├── scripts/
 │   ├── download-stream.sh        webhook entrypoint
-│   ├── ffmpeg-progress.py        runs ffmpeg, writes progress
-│   └── ws-progress.sh            tail -f for websocketd
-├── web/index.html                dashboard
+│   ├── ffmpeg-progress.py        runs ffmpeg, writes the status file
+│   ├── ws-progress.sh            websocketd entrypoint
+│   └── ws-progress.py            sends status to the dashboard, handles its buttons
+├── web/                          dashboard
 ├── client/ffmpeg_webhook.lua     MPV script
 └── install.sh                    install + update
+```

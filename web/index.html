@@ -1,129 +1,263 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <link rel="icon" href="https://ffmpeg.org/favicon.ico">
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Downloads</title>
+    <link rel="icon" href="favicon.svg">
     <style>
+        :root { color-scheme: dark; }
+        * { box-sizing: border-box; }
         body {
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 20px;
             background: #1a1a2e;
             color: #eee;
             font-family: monospace;
-            padding: 20px;
+            font-size: 14px;
         }
-        h1 { color: #0f3460; }
-        #no-jobs { color: #666; }
+        header {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px 16px;
+            margin-bottom: 16px;
+        }
+        h1 { margin: 0; font-size: 22px; }
+        #connection { margin-right: auto; color: #ffb3b3; }
+        #connection.online { color: #4ecca3; }
+        #message { margin-bottom: 12px; color: #ffb3b3; }
+        #no-jobs, .details { color: #a9b1c9; }
         button {
-            margin-bottom: 15px;
-            padding: 8px 16px;
+            padding: 8px 14px;
             background: #0f3460;
             color: #eee;
-            border: none;
+            border: 0;
             border-radius: 4px;
+            font: inherit;
             cursor: pointer;
         }
-        button:hover { background: #16213e; }
+        button:hover { background: #1a4a85; }
+        button:focus-visible { outline: 2px solid #4ecca3; outline-offset: 2px; }
+        button:disabled { opacity: .5; cursor: default; }
+        [hidden] { display: none !important; }
+
         .job {
-            margin: 10px 0;
-            padding: 10px;
+            margin-bottom: 10px;
+            padding: 12px;
             background: #16213e;
+            border-left: 4px solid #6ea8fe;
             border-radius: 6px;
         }
-        .job-name { margin-bottom: 5px; }
-        .bar-container {
+        .job.done    { border-color: #4ecca3; }
+        .job.error   { border-color: #ff6b6b; }
+        .job.stopped { border-color: #a9b1c9; }
+        .top { display: flex; align-items: center; gap: 12px; }
+        .name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: bold; }
+        .track {
+            height: 8px;
+            margin: 10px 0;
             background: #0f3460;
             border-radius: 4px;
-            height: 24px;
-            width: 100%;
+            overflow: hidden;
         }
-        .bar {
-            background: #666;
-            height: 100%;
-            border-radius: 4px;
-            transition: width 0.3s;
-            display: flex;
-            align-items: center;
-            padding-left: 8px;
-            font-size: 12px;
+        .bar { height: 100%; background: #6ea8fe; transition: width .5s; }
+        /* No known length: live stream, or still connecting */
+        .track.unknown .bar { width: 100% !important; opacity: .5; animation: pulse 2s infinite; }
+        @keyframes pulse { 50% { opacity: .15; } }
+        @media (prefers-reduced-motion: reduce) { .track.unknown .bar { animation: none; } }
+        .details { margin-top: 6px; }
+        .error-text {
+            margin: 8px 0 0;
+            color: #ffb3b3;
+            font: inherit;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
         }
-        .done .bar  { background: #4ecca3; }
-        .error .bar { background: #ff6b6b; }
     </style>
 </head>
 <body>
-    <h1>FFmpeg Downloads</h1>
-    <button onclick="clearFinished()">Clear downloads</button>
+    <header>
+        <h1>FFmpeg Downloads</h1>
+        <span id="connection" role="status">Connecting…</span>
+        <button id="clear" hidden>Clear finished</button>
+    </header>
+    <div id="message" role="alert" hidden></div>
     <div id="jobs"></div>
-    <div id="no-jobs">No actives downloads.</div>
+    <div id="no-jobs" hidden>No downloads.</div>
+
+    <template id="job-template">
+        <div class="job">
+            <div class="top">
+                <div class="name"></div>
+                <button class="action"></button>
+            </div>
+            <div class="track"><div class="bar"></div></div>
+            <div class="details"></div>
+            <pre class="error-text"></pre>
+        </div>
+    </template>
 
     <script>
-        const jobs = {};
-        const jobsDiv = document.getElementById('jobs');
-        const noJobs  = document.getElementById('no-jobs');
+        const $ = id => document.getElementById(id);
+        const elements = new Map();  // job id -> element
+        let ws, lastMessage, messageTimer, online = null;
 
-        const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`);
+        // --- Connection ---
 
-        ws.onmessage = function(event) {
-            const line = event.data.trim();
-            if (!line) return;
-            const [name, value] = line.split('|');
-            if (!name || !value) return;
-            jobs[name] = value === 'done' || value === 'error' ? value : parseFloat(value);
-            render();
-        };
-
-        ws.onclose = function() {
-            setTimeout(() => location.reload(), 3000);
-        };
-
-        function clearFinished() {
-            Object.keys(jobs).forEach(name => {
-                if (jobs[name] === 'done' || jobs[name] === 'error') {
-                    delete jobs[name];
-                    const el = document.getElementById('job-' + name);
-                    if (el) el.remove();
+        function connect() {
+            const socket = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/`);
+            lastMessage = Date.now();
+            socket.onmessage = event => {
+                if (socket !== ws) return;
+                lastMessage = Date.now();
+                const data = JSON.parse(event.data);
+                if (data.message) showMessage(data.message);
+                if (data.jobs) {
+                    setOnline(true);
+                    render(data.jobs, data.now);
                 }
-            });
-            render();
+            };
+            socket.onclose = () => {
+                if (socket === ws) reconnect();
+            };
         }
 
-        function render() {
-            const entries = Object.entries(jobs);
-            noJobs.style.display = entries.length ? 'none' : 'block';
+        function reconnect() {
+            const old = ws;
+            ws = null;
+            old.close();
+            setOnline(false);
+            setTimeout(connect, 3000);
+        }
 
-            entries.forEach(([name, value]) => {
-                let el = document.getElementById('job-' + name);
-                if (!el) {
-                    el = document.createElement('div');
-                    el.id = 'job-' + name;
-                    el.className = 'job';
-                    jobsDiv.appendChild(el);
-                }
+        // The server sends something at least every 5 seconds. If it doesn't, the
+        // connection is dead even if the browser hasn't noticed (e.g. after sleep).
+        setInterval(() => {
+            if (ws && Date.now() - lastMessage > 15000) reconnect();
+        }, 1000);
 
-                if (value === 'done') {
-                    el.className = 'job done';
-                    el.innerHTML = `
-                        <div class="job-name">${name}</div>
-                        <div class="bar-container">
-                            <div class="bar" style="width:100%">Done ✓</div>
-                        </div>`;
-                } else if (value === 'error') {
-                    el.className = 'job error';
-                    el.innerHTML = `
-                        <div class="job-name">${name}</div>
-                        <div class="bar-container">
-                            <div class="bar" style="width:100%">Error ✗</div>
-                        </div>`;
+        function setOnline(value) {
+            if (value === online) return;
+            online = value;
+            $('connection').textContent = online ? '● Connected' : '○ No connection, retrying…';
+            $('connection').className = online ? 'online' : '';
+            document.querySelectorAll('button').forEach(b => b.disabled = !online);
+            if (!online) document.title = 'Offline – Downloads';
+        }
+
+        function send(command) {
+            if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(command));
+        }
+
+        function showMessage(text) {
+            $('message').textContent = text;
+            $('message').hidden = false;
+            clearTimeout(messageTimer);
+            messageTimer = setTimeout(() => $('message').hidden = true, 10000);
+        }
+
+        // --- Formatting ---
+
+        function time(seconds) {
+            const s = Math.round(seconds), pad = n => String(n).padStart(2, '0');
+            return `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+        }
+
+        function bytes(n) {
+            if (n >= 1e9) return (n / 1e9).toFixed(2) + ' GB';
+            if (n >= 1e6) return (n / 1e6).toFixed(1) + ' MB';
+            return Math.round(n / 1e3) + ' kB';
+        }
+
+        function percent(job) {
+            // ffmpeg's duration is an estimate, so only "done" means 100%
+            return Math.min(99.9, job.seconds / job.duration * 100);
+        }
+
+        function details(job, now) {
+            const size = job.size ? bytes(job.size) : null;
+            let parts;
+            if (job.state !== 'running') {
+                const label = { done: 'Done ✓', error: 'Failed ✗', stopped: 'Stopped' }[job.state];
+                const progress = job.state !== 'done' && size && job.duration ? `at ${percent(job).toFixed(1)}%` : null;
+                parts = [label, progress, size, `took ${time(job.ended - job.started)}`,
+                         new Date(job.ended * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })];
+            } else if (job.seconds === null) {
+                parts = ['Connecting…', time(now - job.started)];
+            } else {
+                const rate = job.rate === null ? null : bytes(job.rate) + '/s';
+                if (job.duration) {
+                    const left = job.speed ? time(Math.max(0, job.duration - job.seconds) / job.speed) + ' left' : null;
+                    parts = [percent(job).toFixed(1) + '%', size, rate, left];
                 } else {
-                    el.className = 'job';
-                    el.innerHTML = `
-                        <div class="job-name">${name}</div>
-                        <div class="bar-container">
-                            <div class="bar" style="width:${value}%">${value.toFixed(1)}%</div>
-                        </div>`;
+                    parts = ['Recording', time(job.seconds), size, rate];
                 }
-            });
+            }
+            return parts.filter(Boolean).join(' · ');
         }
+
+        // --- Rendering ---
+
+        function createElement(id) {
+            const el = $('job-template').content.firstElementChild.cloneNode(true);
+            el.querySelector('.action').onclick = event => {
+                event.target.disabled = true;
+                send({ cmd: event.target.dataset.cmd, id });
+                // Usable again if the server didn't react
+                setTimeout(() => event.target.disabled = !online, 5000);
+            };
+            elements.set(id, el);
+            return el;
+        }
+
+        function render(jobs, now) {
+            const ids = new Set(jobs.map(job => job.id));
+            for (const [id, el] of elements) {
+                if (!ids.has(id)) {
+                    el.remove();
+                    elements.delete(id);
+                }
+            }
+
+            jobs.forEach((job, index) => {
+                const el = elements.get(job.id) || createElement(job.id);
+                if ($('jobs').children[index] !== el) $('jobs').insertBefore(el, $('jobs').children[index] || null);
+
+                const running = job.state === 'running';
+                const known = job.duration && job.seconds !== null;
+                el.className = 'job ' + job.state;
+                el.querySelector('.name').textContent = job.name;
+                el.querySelector('.details').textContent = details(job, now);
+                el.querySelector('.error-text').textContent = job.error || '';
+                el.querySelector('.error-text').hidden = !job.error;
+                el.querySelector('.track').hidden = !running;
+                el.querySelector('.track').classList.toggle('unknown', !known);
+                el.querySelector('.bar').style.width = known ? percent(job) + '%' : '0';
+
+                const button = el.querySelector('.action');
+                const cmd = running ? 'stop' : 'retry';
+                if (button.dataset.cmd !== cmd) {
+                    button.dataset.cmd = cmd;
+                    button.textContent = running ? 'Stop' : 'Retry';
+                    button.disabled = false;
+                }
+                button.hidden = job.state === 'done';
+            });
+
+            const running = jobs.filter(job => job.state === 'running');
+            $('no-jobs').hidden = jobs.length > 0;
+            $('clear').hidden = running.length === jobs.length;
+
+            const known = running.filter(job => job.duration && job.seconds !== null);
+            document.title = known.length === 1 && running.length === 1 ? `${Math.floor(percent(known[0]))}% – Downloads`
+                           : running.length ? `${running.length} running – Downloads`
+                           : 'Downloads';
+        }
+
+        $('clear').onclick = () => send({ cmd: 'clear' });
+        connect();
     </script>
 </body>
 </html>
